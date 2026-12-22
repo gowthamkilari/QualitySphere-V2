@@ -1,0 +1,1 @@
+{"name":"qualitysphere","version":"2.0.0","private":true,"engines":{"node":">=24"},"scripts":{"start":"node scripts/start.cjs","test":"node scripts/verify.cjs","test:api":"node --test tests/api.test.cjs","test:ui":"node --test tests/ui.test.cjs","test:java":"java tests/java/ApiContract.java"},"devDependencies":{"playwright":"1.62.1"}}

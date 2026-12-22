@@ -1,0 +1,22 @@
+const {test,before,after}=require('node:test'),assert=require('node:assert/strict');
+const {request}=require('playwright');
+const base=process.env.BASE_URL||'http://127.0.0.1:4100';
+let api, tester, reviewer;
+const headers=t=>({authorization:'Bearer '+t});
+async function login(username,password){const r=await api.post('/api/login',{data:{username,password}});assert.equal(r.status(),200);return (await r.json()).token;}
+async function create(title='Checkout error '+Date.now()){const r=await api.post('/api/defects',{headers:headers(tester),data:{title,severity:'high'}});assert.equal(r.status(),201);return r.json();}
+async function move(d,status,t=tester,expected=200){const r=await api.patch('/api/defects/'+d.id,{headers:headers(t),data:{status,version:d.version}});assert.equal(r.status(),expected);return r.json();}
+before(async()=>{api=await request.newContext({baseURL:base});tester=await login('tester',process.env.TESTER_PASSWORD);reviewer=await login('reviewer',process.env.REVIEWER_PASSWORD);});
+after(async()=>api?.dispose());
+test('invalid password rejected',async()=>assert.equal((await api.post('/api/login',{data:{username:'tester',password:'bad'}})).status(),401));
+test('authentication required and forged token rejected',async()=>{assert.equal((await api.get('/api/defects')).status(),401);assert.equal((await api.get('/api/defects',{headers:headers(tester+'x')})).status(),401);});
+test('boundary value title validation',async()=>{for(const [length,status] of [[4,422],[5,201],[6,201],[119,201],[120,201],[121,422]]){const r=await api.post('/api/defects',{headers:headers(tester),data:{title:'a'.repeat(length),severity:'low'}});assert.equal(r.status(),status);}});
+test('invalid severity rejected',async()=>assert.equal((await api.post('/api/defects',{headers:headers(tester),data:{title:'Valid title',severity:'urgent'}})).status(),422));
+test('defect life cycle, stale update, reviewer closure and audit trail',async()=>{const d=await create();await move(d,'closed',tester,422);let current=await move(d,'in_progress');await move(d,'in_progress',tester,409);current=await move(current,'resolved');await move(current,'closed',tester,403);current=await move(current,'closed',reviewer);assert.equal(current.status,'closed');const events=await (await api.get('/api/defects/'+d.id+'/events',{headers:headers(tester)})).json();assert.deepEqual(events.items.map(e=>e.action),['created','in_progress','resolved','closed']);});
+test('SQL-like input treated as literal and persisted',async()=>{const title="Login '); DROP TABLE defects; --";const d=await create(title);const r=await api.get('/api/defects/'+d.id,{headers:headers(tester)});assert.equal((await r.json()).title,title);});
+test('filter returns matching status only',async()=>{const r=await api.get('/api/defects?status=open&limit=3',{headers:headers(tester)});const items=(await r.json()).items;assert.ok(items.length>0&&items.length<=3&&items.every(x=>x.status==='open'));});
+test('private service rejects direct call without internal key',async()=>{const r=await api.get((process.env.DEFECT_URL||'http://127.0.0.1:4101')+'/defects',{headers:headers(tester)});assert.equal(r.status(),403);});
+test('AI classifier and boundary design',async()=>{const r=await api.post('/api/classify',{headers:headers(tester),data:{message:'permission denied invalid bearer credentials unauthorized'}});assert.equal((await r.json()).category,'authorization');const q=await api.post('/api/design',{headers:headers(tester),data:{field:'Title',min:5,max:120}});assert.deepEqual((await q.json()).cases.map(c=>c.expected),['rejected','accepted','accepted','accepted','accepted','rejected']);});
+test('malformed JSON and missing records',async()=>{assert.equal((await api.post('/api/defects',{headers:{...headers(tester),'content-type':'application/json'},data:'{' })).status(),400);assert.equal((await api.get('/api/defects/00000000-0000-0000-0000-000000000000',{headers:headers(tester)})).status(),404);});
+test('concurrent updates cannot overwrite each other',async()=>{const d=await create();const requests=Array.from({length:2},()=>api.patch('/api/defects/'+d.id,{headers:headers(tester),data:{status:'in_progress',version:d.version}}));const results=await Promise.all(requests);assert.deepEqual(results.map(r=>r.status()).sort(),[200,409]);});
+test('internal classifier requires gateway credentials',async()=>{const r=await api.post((process.env.TRIAGE_URL||'http://127.0.0.1:4102')+'/classify',{headers:headers(tester),data:{message:'timeout'}});assert.equal(r.status(),403);});
